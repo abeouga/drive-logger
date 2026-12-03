@@ -89,6 +89,12 @@ S3 から生データを読み、作業用の場所に書く（手元にデー�
 .venv/Scripts/python.exe -m ct125 rides
 ```
 
+データ API が読む一覧の配列のファイル（走行・処理の記録・モデル。docs/data_flow_design.md 7.）を、台帳と記録から作業用に作り直す（初めて置くとき・ずれたとき）：
+
+```bash
+.venv/Scripts/python.exe -m ct125 lists
+```
+
 ### Lambda で流す
 
 全走行で学習し直して公開する：

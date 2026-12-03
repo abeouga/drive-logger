@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/abeouga/drive-logger/blob/main/contracts/records/ride_list.schema.json",
+  "version": 1,
+  "title": "走行の一覧の配列のファイル（work バケットの ledger/ride_list.json）。台帳を書いた処理（pipeline・データ API）が、台帳と同じときに書き直す（#151）",
+  "type": "object",
+  "required": ["schema", "updated_at", "rides"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "ride_list/1" },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "rides": {
+      "type": "array",
+      "description": "台帳の全走行（消した走行・机上の走行も入る）を走行 ID の順に。1 件は GET /api/rides の 1 件と同じ形",
+      "items": { "$ref": "../api/rides.schema.json#/properties/rides/items" }
+    }
+  }
+}

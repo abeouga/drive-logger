@@ -2,6 +2,7 @@
 
 見るのはログインした人なら誰でも。変える（消す・戻す・完全に削除・公開する結果やモデルの切り替え）のは admin だけ。
 台帳を書き換えたら、処理の Lambda に公開用の作り直しを頼む（公開用に書けるのはその Lambda だけ）。
+3 つの一覧は、一覧の配列のファイル（#151。domain/lists.py）を読み、件数によらず数回の読み込みで返す。
 """
 
 import logging
@@ -9,6 +10,7 @@ from collections.abc import Callable
 from datetime import datetime
 
 from ..domain import ledger as ledgermod
+from ..domain import lists
 from ..domain.exceptions import (
     ForbiddenError,
     InvalidRequestError,
@@ -27,6 +29,7 @@ MAX_ATTEMPTS = 3
 # 誰がいつ完全に削除したかを、データ API のログ（CloudWatch Logs）に残す
 log = logging.getLogger("ct125_api.purge")
 log.setLevel(logging.INFO)
+list_log = logging.getLogger("ct125_api.lists")
 
 
 class RideService:
@@ -46,26 +49,11 @@ class RideService:
     def list_rides(self, user: User, include_deleted: bool) -> list[dict]:
         if include_deleted:
             _require_admin(user)
+        # 読むのは台帳と一覧の配列のファイルの 2 回。台帳を書いた直後でファイルが追いついていない行だけ、要約を読み足す
         ledger = self._ledger()
-        rides = []
-        for ride_id, entry in sorted(ledger["rides"].items()):
-            if not include_deleted and not ledgermod.shown_on_screen(entry):
-                continue
-            summary = self._work.read_summary(entry["published_run"], ride_id) if entry["published_run"] else None
-            name = entry.get("name")  # 名前は処理の Lambda が台帳に付ける。付く前の台帳には無い
-            if summary is not None:  # 要約（summary.json）は名前を持たないので、rides.json と同じく台帳の名前を足す
-                summary = {**summary, "name": name or ride_id}
-            rides.append({
-                "id": ride_id,
-                "name": name,
-                "original_name": entry["original_name"],
-                "kind": entry["kind"],
-                "deleted": ledgermod.is_deleted(entry),
-                "deleted_at": entry["deleted_at"],
-                "published_run": entry["published_run"],
-                "summary": summary,
-            })
-        return rides
+        if not include_deleted:
+            ledger = {**ledger, "rides": {ride_id: entry for ride_id, entry in ledger["rides"].items() if ledgermod.shown_on_screen(entry)}}
+        return lists.ride_rows(ledger, self._work.read_ride_list(), self._work.read_summary)
 
     def delete(self, user: User, ride_id: str) -> dict:
         _require_admin(user)
@@ -127,9 +115,10 @@ class RideService:
     def list_runs(self, user: User, ride_id: str) -> list[dict]:
         ride_id = ledgermod.check_ride_id(ride_id)
         entry = self._visible_entry(user, ride_id)
+        known = lists.runs_by_id(self._work.read_run_list())  # 一覧の配列のファイルに無い処理だけ run.json を読む
         runs = []
         for run_id in entry["runs"]:
-            run = self._work.read_run(run_id)
+            run = known.get(run_id) or self._work.read_run(run_id)
             if run is None:
                 continue
             result = next((r for r in run["rides"] if r["ride_id"] == ride_id), None)
@@ -158,18 +147,8 @@ class RideService:
 
     # ================================================================ モデル（#17）
     def list_models(self) -> dict:
-        models = []
-        for version in self._work.model_versions():
-            record = self._work.read_model(version)
-            models.append({
-                "version": version,
-                "created_at": record["created_at"] if record else None,
-                "where": record["where"] if record else None,
-                "commit": record["commit"] if record else None,
-                "n_rides": len(record["train"]["rides"]) if record else None,
-                "n_windows": record["train"]["n_windows"] if record else None,
-                "has_record": record is not None,
-            })
+        # 読むのは版の一覧・今使う版・一覧の配列のファイルの 3 回。ファイルに無い版だけ model.json を読む
+        models = lists.model_rows(self._work.model_versions(), self._work.read_model_list(), self._work.read_model)
         return {"current": self._work.current_model(), "models": models}
 
     def model(self, version: str) -> dict:
@@ -208,7 +187,7 @@ class RideService:
     def _change(self, change: Callable[[dict], dict]) -> dict:
         """台帳を条件付きで書き換える（ほかの処理が先に書いていたら、読み直してやり直す）。データ API が台帳を書くのはここだけ。
 
-        書く前に台帳の制約を確かめる（ledger.checked_ledger）。
+        書く前に台帳の制約を確かめる（ledger.checked_ledger）。書けたら、走行の一覧の配列のファイルも書き直す（#151）。
         """
         for _ in range(MAX_ATTEMPTS):
             ledger, etag = self._work.read_ledger()
@@ -217,10 +196,22 @@ class RideService:
             updated = ledgermod.checked_ledger(change(ledger))
             try:
                 self._work.write_ledger(updated, etag)
-                return updated
             except LedgerWriteConflict:
                 continue
+            self._write_ride_list(updated)
+            return updated
         raise LedgerConflictError("台帳がほかの処理に続けて書き換えられました。読み直してやり直してください")
+
+    def _write_ride_list(self, ledger: dict) -> None:
+        """書いた台帳から、走行の一覧の配列のファイルを書き直す（#151）。公開中の結果が変わった走行だけ要約を読む。
+
+        台帳はもう書いてあるので、ここで失敗しても操作は失敗にせずログに残す（一覧は、古い行を台帳と要約から読み足す）。
+        """
+        try:
+            rows = lists.ride_rows(ledger, self._work.read_ride_list(), self._work.read_summary)
+            self._work.write_ride_list(lists.ride_list(rows, self._now()))
+        except Exception:  # noqa: BLE001 - 一覧の配列のファイルは写しなので、書けなくても台帳は正しい
+            list_log.exception("走行の一覧の配列のファイルを書き直せませんでした。一覧は台帳と要約から読み足します")
 
 
 def _require_admin(user: User) -> None:

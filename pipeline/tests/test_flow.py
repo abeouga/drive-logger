@@ -12,6 +12,7 @@ import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 
+from ct125 import lists
 from ct125.config import load_config
 from ct125.flow import LEDGER, Pipeline, Places, PublishNotAllowedError
 from ct125.models import ModelFormatError, ModelLibraryMismatchError, ModelStore
@@ -369,7 +370,8 @@ def test_replacing_one_ride_copies_only_its_files_inside_storage(cfg, counting_s
     result = lambda_pipeline(cfg, counting_stores, clock).publish(first["run_id"])   # 1 走行だけ前の結果に戻る
 
     assert result["copied"] == ["ride_20261109_011000"] and result["removed"] == []
-    assert summary_reads(work) == [f"runs/{first['run_id']}/rides/ride_20261109_011000/summary.json"]
+    # 公開中の結果が変わった 1 走行の要約だけを読む（台帳を書いた後の走行の一覧の配列のファイル（#151）と、公開で 1 回ずつ）
+    assert summary_reads(work) == [f"runs/{first['run_id']}/rides/ride_20261109_011000/summary.json"] * 2
     app = f"runs/{first['run_id']}/rides/ride_20261109_011000/app/"
     expected = sorted("datasets/shared/" + key.removeprefix(app) for key in work.objects if key.startswith(app))
     assert sorted(public.ops("copy")) == expected                      # 中身を読まずにコピーする
@@ -412,6 +414,74 @@ def test_published_record_without_summaries_is_read_once_then_reused(cfg, counti
     work.calls.clear()
     lambda_pipeline(cfg, counting_stores, clock).publish()
     assert summary_reads(work) == []
+
+
+# ------------------------------------------------------------------ 一覧の配列のファイル（#151）
+def ride_rows(work: MemoryStore) -> dict[str, dict]:
+    return {row["id"]: row for row in read(work, lists.RIDE_LIST)["rides"]}
+
+
+def test_list_files_follow_the_ledger_runs_and_models(cfg, stores):
+    raw, work, public = stores
+    clock = Clock()
+    first = lambda_pipeline(cfg, stores, clock).retrain(publish=True)
+    put_ride(raw, "", "ride_20261109_020000", "ride_nogps", seed=4)
+    second = lambda_pipeline(cfg, stores, clock).process(["ride_20261109_020000"], publish=True)
+
+    for name, schema in ((lists.RIDE_LIST, "ride_list"), (lists.RUN_LIST, "run_list"), (lists.MODEL_LIST, "model_list")):
+        validator(f"records/{schema}.schema.json").validate(read(work, name))
+    ledger = read(work, LEDGER)
+    rows = ride_rows(work)
+    assert list(rows) == sorted(ledger["rides"])   # 机上の走行も入れる（データ API が admin の一覧で使う）
+    for ride_id, entry in ledger["rides"].items():
+        summary = read(work, f"runs/{entry['published_run']}/rides/{ride_id}/summary.json")
+        assert rows[ride_id]["published_run"] == entry["published_run"] and rows[ride_id]["kind"] == entry["kind"]
+        assert rows[ride_id]["summary"] == {**summary, "name": entry["name"]}
+    assert [row["run_id"] for row in read(work, lists.RUN_LIST)["runs"]] == [first["run_id"], second["run_id"]]
+    assert [(row["version"], row["has_record"]) for row in read(work, lists.MODEL_LIST)["models"]] == [(first["model_version"], True)]
+
+    lambda_pipeline(cfg, stores, clock).publish(first["run_id"])   # 公開中の結果を前の処理に戻す
+    rows = ride_rows(work)
+    assert rows["ride_20261109_020000"]["published_run"] == second["run_id"]   # 前の処理に無い走行はそのまま
+    assert all(row["published_run"] == first["run_id"] for ride_id, row in rows.items() if ride_id != "ride_20261109_020000")
+
+
+def test_list_files_are_rewritten_from_the_ledger_and_records(cfg, stores):
+    raw, work, public = stores
+    clock = Clock()
+    lambda_pipeline(cfg, stores, clock).retrain(publish=True)
+    written = {name: read(work, name) for name in (lists.RIDE_LIST, lists.RUN_LIST, lists.MODEL_LIST)}
+    for name in written:
+        work.delete(name)
+    work.put("models/20261106/baseline.json", b"{}", "application/json")   # model.json の無い古い形の版
+
+    counts = local_pipeline(cfg, stores, clock).rebuild_lists()
+
+    assert counts == {lists.RIDE_LIST: 3, lists.RUN_LIST: 1, lists.MODEL_LIST: 2}
+    assert read(work, lists.RIDE_LIST)["rides"] == written[lists.RIDE_LIST]["rides"]
+    assert read(work, lists.RUN_LIST)["runs"] == written[lists.RUN_LIST]["runs"]
+    assert read(work, lists.MODEL_LIST)["models"] == written[lists.MODEL_LIST]["models"] + [
+        {"version": "20261106", "created_at": None, "where": None, "commit": None, "n_rides": None, "n_windows": None, "has_record": False}
+    ]
+
+
+def test_failing_to_write_a_list_file_does_not_stop_the_run(cfg, stores, monkeypatch):
+    raw, work, public = stores
+    original = Area.write_json
+
+    def write_json(self, relative, document):
+        if relative in (lists.RIDE_LIST, lists.RUN_LIST, lists.MODEL_LIST):
+            raise PermissionError("AccessDenied")
+        original(self, relative, document)
+
+    monkeypatch.setattr(Area, "write_json", write_json)
+    logs = []
+    places = Places(Area(raw, "", "raw"), Area(work, "", "work"), Area(public, "datasets/shared/", "public"))
+    result = Pipeline(cfg, places, where="lambda", commit="abc1234", log=logs.append, clock=Clock()).retrain(publish=True)
+
+    assert result["status"] == "succeeded" and result["published"]["n_rides"] == 2   # 台帳・記録・公開はいつもどおり
+    assert not any(name in work.objects for name in (lists.RIDE_LIST, lists.RUN_LIST, lists.MODEL_LIST))
+    assert any(f"{lists.RIDE_LIST} を書き直せませんでした" in line for line in logs)
 
 
 # ------------------------------------------------------------------ モデルの版

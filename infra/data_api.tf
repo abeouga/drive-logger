@@ -52,10 +52,14 @@ data "aws_iam_policy_document" "data_api" {
       "${aws_s3_bucket.role["work"].arn}/models/*",
     ]
   }
+  # 走行の台帳と、台帳と同じときに書き直す走行の一覧の配列のファイル（#151）
   statement {
-    sid       = "WriteLedger"
-    actions   = ["s3:PutObject"]
-    resources = ["${aws_s3_bucket.role["work"].arn}/ledger/rides.json"]
+    sid     = "WriteLedger"
+    actions = ["s3:PutObject"]
+    resources = [
+      "${aws_s3_bucket.role["work"].arn}/ledger/rides.json",
+      "${aws_s3_bucket.role["work"].arn}/ledger/ride_list.json",
+    ]
   }
   # モデルの版の一覧を取る。無いファイルを読んだとき 403 ではなく 404 になるようにも要る
   statement {

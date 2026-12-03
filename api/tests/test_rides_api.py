@@ -2,6 +2,8 @@
 
 import copy
 import json
+import logging
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -11,6 +13,7 @@ from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 
 from ct125_api.dependencies import get_current_user, get_ride_service
+from ct125_api.domain import lists
 from ct125_api.domain.user import User
 from ct125_api.main import create_app
 from ct125_api.repositories.work_repository import LedgerWriteConflict
@@ -80,6 +83,9 @@ class FakeWork:
         }
         self.models = {"20261109-020000": {"created_at": "2026-11-09T02:00:00Z", "where": "lambda", "commit": "abc1234", "train": {"rides": [{"ride_id": "ride_20261109_010000", "kind": "ride", "n_windows": 80}], "n_windows": 80}}, "20261106": None}
         self.current = "20261109-020000"
+        self.reads = Counter()          # 要約・run.json・model.json を 1 件ずつ読んだ回数
+        self.ride_list = self.run_list = self.model_list = None   # 一覧の配列のファイル（#151）。無ければ None
+        self.fail_list_write = False
 
     def read_ledger(self):
         return copy.deepcopy(self.ledger), f'"v{self.version}"'
@@ -93,10 +99,26 @@ class FakeWork:
         self.ledger = ledger
         self.version += 1
 
+    def read_ride_list(self):
+        return copy.deepcopy(self.ride_list)
+
+    def write_ride_list(self, document):
+        if self.fail_list_write:
+            raise RuntimeError("AccessDenied")
+        self.ride_list = copy.deepcopy(document)
+
+    def read_run_list(self):
+        return copy.deepcopy(self.run_list)
+
+    def read_model_list(self):
+        return copy.deepcopy(self.model_list)
+
     def read_run(self, run_id):
+        self.reads["run"] += 1
         return copy.deepcopy(self.runs.get(run_id))
 
     def read_summary(self, run_id, ride_id):
+        self.reads["summary"] += 1
         return _summary(ride_id) if run_id in self.runs else None
 
     def current_model(self):
@@ -106,6 +128,7 @@ class FakeWork:
         return sorted(self.models, reverse=True)
 
     def read_model(self, version):
+        self.reads["model"] += 1
         return self.models.get(version)
 
     def read_notes(self, version):
@@ -349,6 +372,88 @@ def test_failed_or_unknown_run_cannot_be_published(world):
     assert client.put("/api/rides/ride_20261109_013000/published-run", json={"run_id": RUN_2}).status_code == 409
     assert client.put("/api/rides/ride_20261109_013000/published-run", json={"run_id": RUN_1}).status_code == 404
     assert client.put("/api/rides/ride_20261109_010000/published-run", json={"run_id": "bad"}).status_code == 400
+
+
+# ------------------------------------------------------------------ 一覧の配列のファイル（#151）
+def run_list_of(runs: dict) -> dict:
+    """処理の Lambda が書く runs/run_list.json と同じもの（pipeline の lists.run_row の形）。"""
+    keys = ("run_id", "action", "started_at", "finished_at", "where", "commit", "model_version", "status", "error")
+    rows = [{**{key: run[key] for key in keys}, "rides": [{"ride_id": r["ride_id"], "status": r["status"], "error": r["error"]} for r in run["rides"]]}
+            for _, run in sorted(runs.items())]
+    document = {"schema": "run_list/1", "updated_at": "2026-11-09T03:00:00Z", "runs": rows}
+    validator("records/run_list.schema.json").validate(document)
+    return document
+
+
+def test_changing_the_ledger_rewrites_the_ride_list_and_the_list_reads_it(world):
+    work, _ = world
+    admin = client_for(world, ADMIN)
+    everything = admin.get("/api/rides", params={"include_deleted": "true"}).json()
+    assert work.ride_list is None and work.reads["summary"] == 3   # ファイルが無ければ、要約を 1 件ずつ読む（今までと同じ）
+
+    assert admin.delete("/api/rides/ride_20261109_011000").status_code == 200
+    validator("records/ride_list.schema.json").validate(work.ride_list)
+    assert work.ride_list["updated_at"] == "2026-11-09T05:00:00Z"
+    work.reads.clear()
+
+    listed = admin.get("/api/rides", params={"include_deleted": "true"}).json()
+    shown = client_for(world, GUEST).get("/api/rides").json()
+
+    assert work.reads["summary"] == 0                          # 台帳と一覧の配列のファイルの 2 回だけ読む
+    assert listed["rides"] == work.ride_list["rides"]
+    trashed = next(row for row in listed["rides"] if row["id"] == "ride_20261109_011000")
+    assert trashed["deleted"] is True and trashed["summary"] == next(r for r in everything["rides"] if r["id"] == "ride_20261109_011000")["summary"]
+    assert [ride["id"] for ride in shown["rides"]] == ["ride_20261109_010000"]
+
+
+def test_ride_list_behind_the_ledger_is_corrected_from_the_ledger(world):
+    work, _ = world
+    client_for(world, ADMIN).delete("/api/rides/ride_20261109_011000")   # ファイルを書かせる
+    entry = work.ledger["rides"]["ride_20261109_010000"]
+    entry.update(published_run=RUN_1, name="付け直した名前")               # ほかの処理が台帳だけを書き、ファイルが追いついていない
+    work.reads.clear()
+
+    row = client_for(world, GUEST).get("/api/rides").json()["rides"][0]
+
+    assert row["published_run"] == RUN_1 and row["name"] == row["summary"]["name"] == "付け直した名前"   # 台帳の項目は台帳から
+    assert work.reads["summary"] == 1                                       # 公開中の結果が変わった走行だけ、要約を読み足す
+
+
+def test_failing_to_write_the_ride_list_does_not_fail_the_change(world, caplog):
+    work, pipeline = world
+    work.fail_list_write = True
+    with caplog.at_level(logging.ERROR, logger="ct125_api.lists"):
+        response = client_for(world, ADMIN).delete("/api/rides/ride_20261109_010000")
+    assert response.status_code == 200 and work.ledger["rides"]["ride_20261109_010000"]["deleted_at"] is not None
+    assert pipeline.calls == [("publish",)]
+    assert "走行の一覧の配列のファイルを書き直せませんでした" in caplog.text
+    assert client_for(world, ADMIN).get("/api/rides", params={"include_deleted": "true"}).status_code == 200
+
+
+def test_runs_are_listed_from_the_run_list(world):
+    work, _ = world
+    before = client_for(world, ADMIN).get("/api/rides/ride_20261109_013000/runs").json()
+    work.run_list = run_list_of({RUN_2: work.runs[RUN_2]})   # RUN_1 はまだファイルに無い
+    work.reads.clear()
+
+    assert client_for(world, ADMIN).get("/api/rides/ride_20261109_013000/runs").json() == before
+    assert work.reads["run"] == 0
+    response = client_for(world, GUEST).get("/api/rides/ride_20261109_010000/runs")
+    validator("api/runs.schema.json").validate(response.json())
+    assert [run["run_id"] for run in response.json()["runs"]] == [RUN_2, RUN_1]
+    assert work.reads["run"] == 1                                            # ファイルに無い処理だけ run.json を読む
+
+
+def test_models_are_listed_from_the_model_list(world):
+    work, _ = world
+    before = client_for(world, GUEST).get("/api/models").json()
+    work.model_list = {"schema": "model_list/1", "updated_at": "2026-11-09T03:00:00Z",
+                       "models": [lists.model_row(version, record) for version, record in work.models.items()]}
+    validator("records/model_list.schema.json").validate(work.model_list)
+    work.reads.clear()
+
+    assert client_for(world, GUEST).get("/api/models").json() == before
+    assert work.reads["model"] == 0
 
 
 # ------------------------------------------------------------------ モデル

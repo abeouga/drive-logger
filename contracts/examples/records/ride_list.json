@@ -1,0 +1,62 @@
+{
+  "schema": "ride_list/1",
+  "updated_at": "2026-11-09T03:15:20Z",
+  "rides": [
+    {
+      "id": "ride_20261108_011304",
+      "name": "2026/11/08の走行",
+      "original_name": null,
+      "kind": "desk",
+      "deleted": false,
+      "deleted_at": null,
+      "published_run": "20261109T031500Z-3f9a1c",
+      "summary": {
+        "id": "ride_20261108_011304",
+        "name": "2026/11/08の走行",
+        "start_ms": null,
+        "duration_s": 11.5,
+        "distance_km": 0.0,
+        "max_speed_kmh": null,
+        "fix_ratio": 0.0,
+        "gps": "none",
+        "n_windows": 12,
+        "n_anomalies": 0,
+        "anomaly_method": "none",
+        "n_anomaly_z": 0,
+        "n_anomaly_if": 1,
+        "n_clipped": 1,
+        "rms_median": 0.65,
+        "spark": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2],
+        "memo": ""
+      }
+    },
+    {
+      "id": "ride_20261109_020000",
+      "name": "2026/11/02の走行",
+      "original_name": "ride_004",
+      "kind": "ride",
+      "deleted": true,
+      "deleted_at": "2026-11-09T05:00:00Z",
+      "published_run": "20261109T020100Z-0b11aa",
+      "summary": {
+        "id": "ride_20261109_020000",
+        "name": "2026/11/02の走行",
+        "start_ms": null,
+        "duration_s": 11.5,
+        "distance_km": 0.0,
+        "max_speed_kmh": null,
+        "fix_ratio": 0.0,
+        "gps": "none",
+        "n_windows": 12,
+        "n_anomalies": 0,
+        "anomaly_method": "none",
+        "n_anomaly_z": 0,
+        "n_anomaly_if": 1,
+        "n_clipped": 1,
+        "rms_median": 0.65,
+        "spark": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2],
+        "memo": ""
+      }
+    }
+  ]
+}
