@@ -155,7 +155,6 @@ def new_entry(ride_id: str, marker: dict | None) -> dict:
         "received_at": _iso_or_none(marker.get("uploaded_at")),
         "kind": None,
         "kind_metrics": None,
-        "deleted": False,
         "deleted_at": None,
         "deleted_by": None,
         "published_run": None,
@@ -179,23 +178,63 @@ def record_run(ledger: dict, run: dict, markers: dict[str, dict | None], publish
         entry = rides.get(ride_id) or new_entry(ride_id, markers.get(ride_id))
         entry["runs"] = [run["run_id"]] + [r for r in entry["runs"] if r != run["run_id"]]
         if publish and result["status"] == "succeeded":
-            entry["kind"] = result["kind"]
-            entry["kind_metrics"] = result["kind_metrics"]
-            entry["published_run"] = run["run_id"]
+            entry = publish_result(entry, run["run_id"], result)
         rides[ride_id] = entry
     return name_rides({"schema": LEDGER_SCHEMA, "updated_at": iso(now), "rides": dict(sorted(rides.items()))}, start_of)
 
 
 def point_to_run(ledger: dict, run: dict, now: datetime, start_of: StartOf | None = None) -> dict:
     """run の中で成功した走行の「公開中の結果」を、この run にした新しい台帳。"""
-    rides = {ride_id: dict(entry) for ride_id, entry in ledger["rides"].items()}
+    rides = dict(ledger["rides"])
     for result in run["rides"]:
         entry = rides.get(result["ride_id"])
         if entry is not None and result["status"] == "succeeded":
-            entry["published_run"] = run["run_id"]
-            entry["kind"] = result["kind"]
-            entry["kind_metrics"] = result["kind_metrics"]
+            rides[result["ride_id"]] = publish_result(entry, run["run_id"], result)
     return name_rides({"schema": LEDGER_SCHEMA, "updated_at": iso(now), "rides": rides}, start_of)
+
+
+def publish_result(entry: dict, run_id: str, result: dict) -> dict:
+    """台帳の 1 件の「公開中の結果」を、処理 run_id の走行の結果 result にした 1 件（元は変えない）。
+
+    台帳の分類と理由の数値は公開中の結果の写しで、写すのはここだけ。成功した結果でなければ断る（ValueError）。
+    データ API の domain/ledger.py の publish_result と同じ項目を写す（どちらも contracts/examples/records/ で確かめる）。
+    """
+    if result["ride_id"] != entry["ride_id"]:
+        raise ValueError(f"処理 {run_id} の {result['ride_id']} の結果は、{entry['ride_id']} の公開中の結果にできません")
+    if result["status"] != "succeeded":
+        raise ValueError(f"処理 {run_id} の {entry['ride_id']} は成功していないので、公開中の結果にできません")
+    runs = entry["runs"] if run_id in entry["runs"] else [run_id, *entry["runs"]]
+    return {**entry, "kind": result["kind"], "kind_metrics": result["kind_metrics"], "published_run": run_id, "runs": runs}
+
+
+def is_deleted(entry: dict) -> bool:
+    """画面で消したか（消した日時があれば消した）。消しても生データと処理の結果は残す。"""
+    return entry.get("deleted_at") is not None
+
+
+LEGACY_ENTRY_KEYS = ("deleted",)  # 前の版の台帳にある項目（消したかどうか。今は消した日時で表す）。台帳を書くときに落とす
+
+
+def checked_ledger(ledger: dict) -> dict:
+    """書く前の台帳。1 件ごとの制約を確かめ（破っていれば ValueError）、前の版の項目を落とす（元は変えない）。
+
+    制約：消した日時と消した人はそろって入るかそろって空。分類と理由の数値は、公開中の結果があるときだけ入る。
+    公開中の結果は、その走行を処理した処理の 1 つ。台帳を書く処理は、書く前に必ずここを通す。
+    """
+    rides = {}
+    for ride_id, entry in ledger["rides"].items():
+        entry = {key: value for key, value in entry.items() if key not in LEGACY_ENTRY_KEYS}
+        if entry["ride_id"] != ride_id:
+            raise ValueError(f"台帳の {ride_id} の ride_id が {entry['ride_id']} になっています")
+        if (entry["deleted_at"] is None) != (entry["deleted_by"] is None):
+            raise ValueError(f"台帳の {ride_id} は、消した日時と消した人の片方だけが入っています")
+        published = entry["published_run"] is not None
+        if published != (entry["kind"] is not None) or published != (entry["kind_metrics"] is not None):
+            raise ValueError(f"台帳の {ride_id} は、公開中の結果と分類の片方だけが入っています")
+        if published and entry["published_run"] not in entry["runs"]:
+            raise ValueError(f"台帳の {ride_id} の公開中の結果 {entry['published_run']} が、処理した処理の一覧にありません")
+        rides[ride_id] = entry
+    return {**ledger, "rides": rides}
 
 
 def needs_names(ledger: dict) -> bool:
@@ -314,7 +353,7 @@ def model_notes(record: dict) -> str:
         "",
         "| 走行 | 理由 |",
         "|---|---|",
-        *[f"| {item['ride_id']} | {REASON_NAMES.get(item['reason'], item['reason'])} |" for item in record["excluded"]],
+        *[f"| {item['ride_id']} | {REASON_NAMES.get(item['reason']) or KIND_NAMES.get(item['reason'], item['reason'])} |" for item in record["excluded"]],
         "",
         "## ライブラリ",
         "",

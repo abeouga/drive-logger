@@ -63,6 +63,10 @@ class LedgerConflictError(DomainError):
     """台帳をほかの処理が続けて書き換えていて、書けなかった（読み直してやり直す）。"""
 
 
+class LedgerConstraintError(DomainError):
+    """書こうとした台帳が、項目どうしの制約を破っている（コードの誤り。台帳は書かない）。"""
+
+
 class RideNotInTrashError(DomainError):
     """ゴミ箱に入っていない走行は、完全に削除できない（先にゴミ箱へ移す）。"""
 

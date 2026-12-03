@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/abeouga/drive-logger/blob/main/contracts/records/model.schema.json",
-  "version": 2,
+  "version": 3,
   "title": "モデルの記録（work バケットの models/<version>/model.json）。同じものを作り直せるように残す",
   "type": "object",
   "required": ["schema", "version", "created_at", "where", "commit", "run_id", "libraries", "config", "train", "excluded", "summary"],
@@ -31,7 +31,7 @@
             "type": "object",
             "required": ["ride_id", "kind", "n_windows"],
             "additionalProperties": false,
-            "properties": { "ride_id": { "type": "string" }, "kind": { "enum": ["idle", "ride"] }, "n_windows": { "type": "integer", "minimum": 0 } }
+            "properties": { "ride_id": { "type": "string" }, "kind": { "type": "string", "description": "走行の分類。設定の classify.train_kinds のどれか（pipeline の classify.check_config で確かめる）" }, "n_windows": { "type": "integer", "minimum": 0 } }
           }
         },
         "n_windows": { "type": "integer", "minimum": 0, "description": "学習に使った窓の数（先頭・末尾と振り切れの窓を除く）" }
@@ -46,7 +46,7 @@
         "additionalProperties": false,
         "properties": {
           "ride_id": { "type": "string" },
-          "reason": { "enum": ["desk", "ride_nogps", "deleted", "failed", "unclassified"] }
+          "reason": { "type": "string", "description": "deleted＝画面で消した、failed＝処理に失敗した、unclassified＝分類できなかった。それ以外は、設定の classify.train_kinds に無い走行の分類（desk・ride_nogps など）" }
         }
       }
     },

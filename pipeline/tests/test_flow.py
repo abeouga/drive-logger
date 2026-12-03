@@ -231,7 +231,7 @@ def test_deleted_ride_is_hidden_and_not_trained(cfg, stores):
     clock = Clock()
     lambda_pipeline(cfg, stores, clock).retrain(publish=True)
     ledger = read(work, LEDGER)
-    ledger["rides"]["ride_20261109_010000"]["deleted"] = True              # データ API が台帳を書き換えたことにする
+    ledger["rides"]["ride_20261109_010000"].update(deleted_at="2026-11-09T05:00:00Z", deleted_by="admin")  # データ API が台帳を書き換えたことにする
     work.put(LEDGER, json.dumps(ledger).encode("utf-8"), "application/json")
 
     lambda_pipeline(cfg, stores, clock).publish()
@@ -242,6 +242,53 @@ def test_deleted_ride_is_hidden_and_not_trained(cfg, stores):
     result = lambda_pipeline(cfg, stores, clock).retrain(publish=True)
     record = read(work, f"models/{result['model_version']}/model.json")
     assert {"ride_id": "ride_20261109_010000", "reason": "deleted"} in record["excluded"]
+
+
+def test_old_deleted_flag_is_dropped_when_the_ledger_is_written(cfg, stores):
+    raw, work, public = stores
+    clock = Clock()
+    first = lambda_pipeline(cfg, stores, clock).retrain(publish=True)
+    ledger = read(work, LEDGER)
+    for entry in ledger["rides"].values():
+        entry["deleted"] = False                                            # 前の版の台帳（消したかどうかの項目がある）
+    ledger["rides"]["ride_20261109_010000"].update(deleted=True, deleted_at="2026-11-09T05:00:00Z", deleted_by="admin")
+    work.put(LEDGER, json.dumps(ledger).encode("utf-8"), "application/json")
+
+    lambda_pipeline(cfg, stores, clock).publish(first["run_id"])
+    ledger = read(work, LEDGER)
+    validator("records/ledger.schema.json").validate(ledger)
+    assert not any("deleted" in entry for entry in ledger["rides"].values())
+    assert ledger["rides"]["ride_20261109_010000"]["deleted_by"] == "admin"
+    assert [ride["id"] for ride in read(public, "datasets/shared/rides.json")["rides"]] == ["ride_20261109_011000"]
+
+
+def test_ledger_breaking_the_constraints_is_not_written(cfg, stores):
+    raw, work, public = stores
+    clock = Clock()
+    first = lambda_pipeline(cfg, stores, clock).retrain(publish=True)
+    ledger = read(work, LEDGER)
+    ledger["rides"]["ride_20261109_010000"]["deleted_at"] = "2026-11-09T05:00:00Z"   # 消した人が無い
+    work.put(LEDGER, json.dumps(ledger).encode("utf-8"), "application/json")
+    with pytest.raises(ValueError, match="消した日時と消した人"):
+        lambda_pipeline(cfg, stores, clock).publish(first["run_id"])
+    assert read(work, LEDGER) == ledger
+
+
+def test_training_kinds_come_from_the_config(cfg, stores):
+    raw, work, public = stores
+    cfg = {**cfg, "classify": {**cfg["classify"], "train_kinds": ["ride"]}}  # 停車は学習に使わない設定
+    result = lambda_pipeline(cfg, stores, Clock()).retrain(publish=True)
+    record = read(work, f"models/{result['model_version']}/model.json")
+    validator("records/model.schema.json").validate(record)
+    assert [(item["ride_id"], item["kind"]) for item in record["train"]["rides"]] == [("ride_20261109_011000", "ride")]
+    assert {"ride_id": "ride_20261109_010000", "reason": "idle"} in record["excluded"]
+    assert "停車" in work.objects[f"models/{result['model_version']}/notes.md"].decode("utf-8")
+
+
+def test_pipeline_refuses_unknown_kinds_in_the_config(cfg, stores):
+    cfg = {**cfg, "classify": {**cfg["classify"], "train_kinds": ["idle", "rides"]}}
+    with pytest.raises(ValueError, match="知らない分類"):
+        lambda_pipeline(cfg, stores, Clock())
 
 
 # ------------------------------------------------------------------ モデルの版

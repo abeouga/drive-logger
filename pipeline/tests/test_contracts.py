@@ -18,7 +18,7 @@ import yaml
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 
-from ct125 import devices, export, flow, io, processing, records
+from ct125 import classify, devices, export, flow, io, processing, records
 from ct125.cloud import commands
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -131,6 +131,13 @@ def test_device_id_pattern_matches_common():
 def test_stop_speed_matches_common():
     cfg = yaml.safe_load((Path(__file__).resolve().parents[1] / "config" / "default.yaml").read_text(encoding="utf-8"))
     assert cfg["stop_speed_kmh"] == load("common.json")["stop_speed_kmh"]["value"]
+
+
+def test_kinds_match_run_schema_and_hidden_kinds_match_common():
+    kinds = [kind for kind in load("records/run.schema.json")["$defs"]["kind"]["enum"] if kind is not None]
+    assert list(classify.KINDS) == kinds
+    cfg = yaml.safe_load((Path(__file__).resolve().parents[1] / "config" / "default.yaml").read_text(encoding="utf-8"))
+    assert cfg["classify"]["hidden_kinds"] == load("common.json")["hidden_kinds"]["value"]
 
 
 # ------------------------------------------------------------------ 画面用 JSON（export.py）

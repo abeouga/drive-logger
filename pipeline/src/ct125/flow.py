@@ -56,6 +56,7 @@ class _Analyzed:
 
 class Pipeline:
     def __init__(self, cfg: dict, places: Places, where: str, commit: str | None = None, log: Callable[[str], None] = print, clock: Callable = records.utc_now) -> None:
+        classifymod.check_config(cfg)
         self._cfg = cfg
         self._places = places
         self._where = where
@@ -170,7 +171,7 @@ class Pipeline:
             if ride_id in failed:
                 excluded.append({"ride_id": ride_id, "reason": "failed"})
                 continue
-            deleted = bool(ledger["rides"].get(ride_id, {}).get("deleted", False))
+            deleted = records.is_deleted(ledger["rides"].get(ride_id, {}))
             use, reason = classifymod.used_for_training(analyzed[ride_id].kind, deleted, self._cfg)
             if use:
                 train.append(ride_id)
@@ -221,7 +222,7 @@ class Pipeline:
         visible = {
             ride_id: entry["published_run"]
             for ride_id, entry in sorted(ledger["rides"].items())
-            if entry["published_run"] and classifymod.shown_on_screen(entry["kind"], entry["deleted"], self._cfg)
+            if entry["published_run"] and classifymod.shown_on_screen(entry["kind"], records.is_deleted(entry), self._cfg)
         }
         summaries, copied = [], []
         existing = public.keys()  # 公開の場所にある今のファイル（生波形は分の数だけあるので、名前を一覧から探す）
@@ -327,11 +328,14 @@ class Pipeline:
         return self._places.work.read_json(LEDGER) or records.empty_ledger(self._clock())
 
     def _update_ledger(self, change: Callable[[dict], dict]) -> dict:
-        """台帳を条件付きで書き換える（ほかの処理が先に書いていたら、読み直してやり直す）。"""
+        """台帳を条件付きで書き換える（ほかの処理が先に書いていたら、読み直してやり直す）。処理が台帳を書くのはここだけ。
+
+        書く前に台帳の制約を確かめる（records.checked_ledger）。
+        """
         work = self._places.work
         for _ in range(MAX_ATTEMPTS):
             ledger, etag = work.read_json_tagged(LEDGER)
-            updated = change(ledger or records.empty_ledger(self._clock()))
+            updated = records.checked_ledger(change(ledger or records.empty_ledger(self._clock())))
             try:
                 work.write_json_if(LEDGER, updated, etag)
                 return updated

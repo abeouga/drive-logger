@@ -33,11 +33,15 @@ def validator(relative: str) -> Draft202012Validator:
     return Draft202012Validator(schema, registry=Registry().with_resources(resources), format_checker=FormatChecker())
 
 
+METRICS = {"vib_median_g": 0.43, "gps_windows": 768, "max_dist_m": 2315.0, "moving_windows": 468}
+
+
 def _entry(ride_id, kind, published_run=RUN_2, runs=(RUN_2, RUN_1), deleted=False, name="2026/11/09の走行"):
     return {
         "ride_id": ride_id, "name": name, "original_name": None, "device_id": "d01", "local_session": "ride_013", "source": "device",
-        "received_at": "2026-11-09T01:00:00Z", "kind": kind, "kind_metrics": None, "deleted": deleted,
-        "deleted_at": None, "deleted_by": None, "published_run": published_run, "runs": list(runs),
+        "received_at": "2026-11-09T01:00:00Z", "kind": kind, "kind_metrics": METRICS if kind else None,
+        "deleted_at": "2026-11-09T04:00:00Z" if deleted else None, "deleted_by": "admin" if deleted else None,
+        "published_run": published_run, "runs": list(runs),
     }
 
 
@@ -51,7 +55,7 @@ def _run(run_id, results, action="process", where="lambda"):
 
 
 def _result(ride_id, kind="ride", error=None):
-    return {"ride_id": ride_id, "status": "failed" if error else "succeeded", "kind": None if error else kind, "kind_metrics": None,
+    return {"ride_id": ride_id, "status": "failed" if error else "succeeded", "kind": None if error else kind, "kind_metrics": None if error else METRICS,
             "n_windows": None if error else 100, "n_anomalies": None if error else 0, "error": error}
 
 
@@ -204,6 +208,25 @@ def test_admin_deletes_and_restores(world):
     assert pipeline.calls == [("publish",), ("publish",)]
 
 
+def test_old_deleted_flag_is_dropped_when_the_ledger_is_written(world):
+    work, pipeline = world
+    for entry in work.ledger["rides"].values():
+        entry["deleted"] = entry["deleted_at"] is not None                # 前の版の台帳（消したかどうかの項目がある）
+    client = client_for(world, ADMIN)
+    assert client.get("/api/rides", params={"include_deleted": "true"}).json()["rides"][2]["deleted"] is True
+    assert client.delete("/api/rides/ride_20261109_010000").status_code == 200
+    assert not any("deleted" in entry for entry in work.ledger["rides"].values())
+
+
+def test_ledger_breaking_the_constraints_is_not_written(world):
+    work, pipeline = world
+    work.ledger["rides"]["ride_20261109_011000"]["deleted_by"] = "admin"   # 消した日時が無い
+    before = copy.deepcopy(work.ledger)
+    response = client_for(world, ADMIN).delete("/api/rides/ride_20261109_010000")
+    assert response.status_code == 500 and "消した日時と消した人" in response.json()["detail"]
+    assert work.ledger == before and pipeline.calls == []
+
+
 def test_guest_cannot_change_anything(world):
     work, pipeline = world
     client = client_for(world, GUEST)
@@ -211,7 +234,7 @@ def test_guest_cannot_change_anything(world):
     assert client.post("/api/rides/ride_20261109_010000/restore").status_code == 403
     assert client.put("/api/rides/ride_20261109_010000/published-run", json={"run_id": RUN_1}).status_code == 403
     assert client.put("/api/models/current", json={"version": "20261106"}).status_code == 403
-    assert pipeline.calls == [] and work.ledger["rides"]["ride_20261109_010000"]["deleted"] is False
+    assert pipeline.calls == [] and work.ledger["rides"]["ride_20261109_010000"]["deleted_at"] is None
 
 
 def test_unknown_ride_is_404_and_bad_id_is_400(world):

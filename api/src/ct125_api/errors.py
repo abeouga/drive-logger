@@ -15,6 +15,7 @@ from .domain.exceptions import (
     InvalidRequestError,
     InvalidUploadRequestError,
     LedgerConflictError,
+    LedgerConstraintError,
     ModelNotFoundError,
     NotAuthenticatedError,
     PurgeIncompleteError,
@@ -43,6 +44,7 @@ STATUS_BY_ERROR: dict[type[DomainError], int] = {
     LedgerConflictError: 409,
     RideNotInTrashError: 409,
     PurgeIncompleteError: 500,
+    LedgerConstraintError: 500,
 }
 
 

@@ -60,7 +60,7 @@ class RideService:
                 "name": name,
                 "original_name": entry["original_name"],
                 "kind": entry["kind"],
-                "deleted": entry["deleted"],
+                "deleted": ledgermod.is_deleted(entry),
                 "deleted_at": entry["deleted_at"],
                 "published_run": entry["published_run"],
                 "summary": summary,
@@ -206,11 +206,15 @@ class RideService:
         return entry
 
     def _change(self, change: Callable[[dict], dict]) -> dict:
+        """台帳を条件付きで書き換える（ほかの処理が先に書いていたら、読み直してやり直す）。データ API が台帳を書くのはここだけ。
+
+        書く前に台帳の制約を確かめる（ledger.checked_ledger）。
+        """
         for _ in range(MAX_ATTEMPTS):
             ledger, etag = self._work.read_ledger()
             if ledger is None:
                 raise RideNotFoundError("台帳がまだありません")
-            updated = change(ledger)
+            updated = ledgermod.checked_ledger(change(ledger))
             try:
                 self._work.write_ledger(updated, etag)
                 return updated
@@ -226,4 +230,4 @@ def _require_admin(user: User) -> None:
 
 def _state(ledger: dict, ride_id: str) -> dict:
     entry = ledger["rides"][ride_id]
-    return {"ride_id": ride_id, "deleted": entry["deleted"], "published_run": entry["published_run"], "kind": entry["kind"]}
+    return {"ride_id": ride_id, "deleted": ledgermod.is_deleted(entry), "published_run": entry["published_run"], "kind": entry["kind"]}
