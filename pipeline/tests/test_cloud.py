@@ -84,6 +84,39 @@ def test_s3_get_returns_none_when_missing_and_body_with_etag():
         assert store.get("ledger/rides.json") == (body, '"abc"')
 
 
+def test_s3_copy_stays_inside_s3_between_buckets():
+    client, stubber = _stubbed_s3()
+    stubber.add_response("copy_object", {}, expected_params={
+        "Bucket": "public", "Key": "datasets/shared/ride_x.json", "CopySource": {"Bucket": "work", "Key": "runs/r1/rides/x/app/ride_x.json"}})
+    with stubber:
+        public, work = Area(S3Store(client, "public"), "datasets/shared/"), Area(S3Store(client, "work"))
+        public.copy_from(work, "runs/r1/rides/x/app/ride_x.json", "ride_x.json")
+    stubber.assert_no_pending_responses()
+
+
+def test_s3_delete_many_sends_1000_keys_at_a_time_and_fails_on_errors():
+    client, stubber = _stubbed_s3()
+    keys = [f"datasets/shared/wave_{i:04d}.json" for i in range(1001)]
+    for batch in (keys[:1000], keys[1000:]):
+        stubber.add_response("delete_objects", {}, expected_params={"Bucket": "public", "Delete": {"Objects": [{"Key": k} for k in batch], "Quiet": True}})
+    stubber.add_response("delete_objects", {"Errors": [{"Key": "datasets/shared/a.json", "Code": "AccessDenied", "Message": "Access Denied"}]})
+    with stubber:
+        store = S3Store(client, "public")
+        store.delete_many(keys)
+        with pytest.raises(RuntimeError, match="AccessDenied"):
+            store.delete_many(["datasets/shared/a.json"])
+    stubber.assert_no_pending_responses()
+
+
+def test_memory_store_copies_and_deletes_like_s3():
+    work, public = MemoryStore({"runs/r1/a.png": b"png"}), MemoryStore({"p/old.json": b"{}", "p/keep.json": b"{}"})
+    Area(public, "p/").copy_from(Area(work), "runs/r1/a.png", "a.png")
+    Area(public, "p/").delete_many(["old.json", "missing.json"])         # 無いファイルを消しても失敗しない（S3 と同じ）
+    assert public.objects == {"p/a.png": b"png", "p/keep.json": b"{}"} and public.content_types["p/a.png"] == "image/png"
+    with pytest.raises(TypeError):
+        S3Store(None, "b").copy_from(public, "p/a.png", "x")
+
+
 def test_memory_store_behaves_like_s3_conditional_writes():
     area = Area(MemoryStore(), "w/")
     area.write_json_if("ledger.json", {"v": 1}, None)                # 無いときだけ書く

@@ -77,6 +77,48 @@ def public_names(public: MemoryStore) -> set[str]:
     return {key.removeprefix("datasets/shared/") for key in public.keys("datasets/shared/")}
 
 
+class CountingStore(MemoryStore):
+    """MemoryStore と同じふるまいで、呼ばれた操作と対象のキーを順に残す（公開で何を読み書きしたかを確かめる）。"""
+
+    def __init__(self, objects=None):
+        super().__init__(objects)
+        self.calls: list[tuple[str, str]] = []
+
+    def get(self, key):
+        self.calls.append(("get", key))
+        return super().get(key)
+
+    def put(self, key, data, content_type, if_match=None, if_none_match=False):
+        self.calls.append(("put", key))
+        super().put(key, data, content_type, if_match, if_none_match)
+
+    def copy_from(self, source, source_key, key):
+        self.calls.append(("copy", key))
+        super().copy_from(source, source_key, key)
+
+    def delete(self, key):
+        self.calls.append(("delete", key))
+        super().delete(key)
+
+    def delete_many(self, keys):
+        self.calls.append(("delete_many", ",".join(keys)))
+        for key in keys:
+            super().delete(key)
+
+    def keys(self, prefix):
+        self.calls.append(("list", prefix))
+        return super().keys(prefix)
+
+    def ops(self, name: str) -> list[str]:
+        return [key for op, key in self.calls if op == name]
+
+
+@pytest.fixture
+def counting_stores(stores):
+    raw, _, _ = stores
+    return raw, CountingStore(), CountingStore()
+
+
 # ------------------------------------------------------------------ 学習し直し
 def test_retrain_trains_only_on_idle_and_ride_and_publishes(cfg, stores):
     raw, work, public = stores
@@ -289,6 +331,87 @@ def test_pipeline_refuses_unknown_kinds_in_the_config(cfg, stores):
     cfg = {**cfg, "classify": {**cfg["classify"], "train_kinds": ["idle", "rides"]}}
     with pytest.raises(ValueError, match="知らない分類"):
         lambda_pipeline(cfg, stores, Clock())
+
+
+# ------------------------------------------------------------------ 公開：変わった走行の分だけを読み書きする（#152）
+def summary_reads(work: CountingStore) -> list[str]:
+    return [key for key in work.ops("get") if key.endswith("/summary.json")]
+
+
+def test_publishing_again_without_changes_touches_no_ride_files(cfg, counting_stores):
+    raw, work, public = counting_stores
+    clock = Clock()
+    lambda_pipeline(cfg, counting_stores, clock).retrain(publish=True)
+    shown = read(public, "datasets/shared/rides.json")["rides"]
+    files = dict(public.objects)
+    work.calls.clear()
+    public.calls.clear()
+
+    result = lambda_pipeline(cfg, counting_stores, clock).publish()
+
+    assert result == {"n_rides": 2, "copied": [], "removed": []}
+    assert summary_reads(work) == []                                   # 要約は前回の公開で残したものを使う
+    assert public.calls == [("put", "datasets/shared/rides.json")]       # 一覧も取らず、走行のファイルに触らない
+    assert read(public, "datasets/shared/rides.json")["rides"] == shown
+    assert {k: v for k, v in public.objects.items() if not k.endswith("rides.json")} == {k: v for k, v in files.items() if not k.endswith("rides.json")}
+
+
+def test_replacing_one_ride_copies_only_its_files_inside_storage(cfg, counting_stores):
+    raw, work, public = counting_stores
+    clock = Clock()
+    first = lambda_pipeline(cfg, counting_stores, clock).retrain(publish=True)
+    raw.put("ride_20261109_011000/notes.md", "書き直したメモ".encode("utf-8"), "text/markdown")
+    lambda_pipeline(cfg, counting_stores, clock).process(["ride_20261109_011000"], publish=True)
+    public.put("datasets/shared/wave_ride_20261109_011000_999.json", b"{}", "application/json")  # 前の結果にしか無い分
+    work.calls.clear()
+    public.calls.clear()
+
+    result = lambda_pipeline(cfg, counting_stores, clock).publish(first["run_id"])   # 1 走行だけ前の結果に戻る
+
+    assert result["copied"] == ["ride_20261109_011000"] and result["removed"] == []
+    assert summary_reads(work) == [f"runs/{first['run_id']}/rides/ride_20261109_011000/summary.json"]
+    app = f"runs/{first['run_id']}/rides/ride_20261109_011000/app/"
+    expected = sorted("datasets/shared/" + key.removeprefix(app) for key in work.objects if key.startswith(app))
+    assert sorted(public.ops("copy")) == expected                      # 中身を読まずにコピーする
+    assert all(public.objects[key] == work.objects[app + key.removeprefix("datasets/shared/")] for key in expected)
+    assert public.ops("put") == ["datasets/shared/rides.json"]
+    assert public.ops("delete_many") == ["datasets/shared/wave_ride_20261109_011000_999.json"]  # 消すのは 1 回にまとめる
+    assert public.ops("delete") == []
+    assert not any("/app/" in key for key in work.ops("get"))              # 画面用のファイルの中身は読まない
+
+
+def test_removing_rides_deletes_their_files_at_once(cfg, counting_stores):
+    raw, work, public = counting_stores
+    clock = Clock()
+    lambda_pipeline(cfg, counting_stores, clock).retrain(publish=True)
+    ledger = read(work, LEDGER)
+    for ride_id in ("ride_20261109_010000", "ride_20261109_011000"):
+        ledger["rides"][ride_id].update(deleted_at="2026-11-09T05:00:00Z", deleted_by="admin")
+    work.put(LEDGER, json.dumps(ledger).encode("utf-8"), "application/json")
+    public.calls.clear()
+
+    result = lambda_pipeline(cfg, counting_stores, clock).publish()
+
+    assert result["removed"] == ["ride_20261109_010000", "ride_20261109_011000"]
+    assert public_names(public) == {"rides.json"}
+    assert len(public.ops("delete_many")) == 1 and public.ops("delete") == [] and public.ops("copy") == []
+
+
+def test_published_record_without_summaries_is_read_once_then_reused(cfg, counting_stores):
+    raw, work, public = counting_stores
+    clock = Clock()
+    lambda_pipeline(cfg, counting_stores, clock).retrain(publish=True)
+    old = read(work, "ledger/published.json")
+    del old["summaries"]                                                 # 要約を残す前の形
+    work.put("ledger/published.json", json.dumps(old).encode("utf-8"), "application/json")
+    work.calls.clear()
+    public.calls.clear()
+
+    lambda_pipeline(cfg, counting_stores, clock).publish()
+    assert len(summary_reads(work)) == 2 and public.ops("copy") == []    # 要約だけ読み、ファイルはコピーし直さない
+    work.calls.clear()
+    lambda_pipeline(cfg, counting_stores, clock).publish()
+    assert summary_reads(work) == []
 
 
 # ------------------------------------------------------------------ モデルの版
