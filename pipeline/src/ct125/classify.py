@@ -19,7 +19,20 @@ import pandas as pd
 
 from .gps import haversine_m
 
-KINDS = ("desk", "idle", "ride", "ride_nogps")
+KINDS = ("desk", "idle", "ride", "ride_nogps")  # contracts/records/run.schema.json の kind と同じ（tests/test_contracts.py で突き合わせる）
+REASONS = ("deleted", "failed", "unclassified")  # 学習に使わなかった理由のうち、分類の名前でないもの（model.json の excluded）
+
+
+def check_config(cfg: dict) -> None:
+    """設定の classify の、学習に使う分類（train_kinds）と画面に出さない分類（hidden_kinds）が、知っている分類か確かめる。
+
+    モデルの記録（model.json）の学習に使った走行の分類と、使わなかった理由は、この設定から決まる。
+    """
+    ccfg = cfg["classify"]
+    for key in ("train_kinds", "hidden_kinds"):
+        unknown = [kind for kind in ccfg[key] if kind not in KINDS]
+        if unknown:
+            raise ValueError(f"設定の classify.{key} に知らない分類があります：{', '.join(map(str, unknown))}（使えるのは {', '.join(KINDS)}）")
 
 
 def metrics(windows: pd.DataFrame, stop_speed_kmh: float) -> dict:

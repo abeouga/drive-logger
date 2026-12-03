@@ -1,8 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/abeouga/drive-logger/blob/main/contracts/records/ledger.schema.json",
-  "version": 2,
+  "version": 3,
   "title": "走行の台帳（work バケットの ledger/rides.json）。走行ごとに 1 件。React 用の rides.json はここから作る",
+  "description": "形だけを決める。項目どうしの制約（消した日時と消した人がそろう、分類は公開中の結果の写しで公開中の結果があるときだけ入る、など）は、台帳を書くコード（pipeline の records.checked_ledger、api の domain/ledger.checked_ledger）で確かめる",
   "type": "object",
   "required": ["schema", "updated_at", "rides"],
   "additionalProperties": false,
@@ -19,7 +20,7 @@
   "$defs": {
     "entry": {
       "type": "object",
-      "required": ["ride_id", "name", "original_name", "device_id", "local_session", "source", "received_at", "kind", "kind_metrics", "deleted", "deleted_at", "deleted_by", "published_run", "runs"],
+      "required": ["ride_id", "name", "original_name", "device_id", "local_session", "source", "received_at", "kind", "kind_metrics", "deleted_at", "deleted_by", "published_run", "runs"],
       "additionalProperties": false,
       "properties": {
         "ride_id": { "type": "string" },
@@ -29,10 +30,9 @@
         "local_session": { "type": ["string", "null"], "description": "SD のセッション名" },
         "source": { "enum": ["device", "pc", "legacy"], "description": "device＝ESP32、pc＝PC からデバイス API、legacy＝デバイス API より前" },
         "received_at": { "type": ["string", "null"], "format": "date-time" },
-        "kind": { "$ref": "run.schema.json#/$defs/kind" },
-        "kind_metrics": { "oneOf": [{ "$ref": "run.schema.json#/$defs/kindMetrics" }, { "type": "null" }] },
-        "deleted": { "type": "boolean", "description": "画面で消したか（画面と学習から外すだけ。生データと結果は残す）" },
-        "deleted_at": { "type": ["string", "null"], "format": "date-time" },
+        "kind": { "$ref": "run.schema.json#/$defs/kind", "description": "公開中の結果（published_run）の分類の写し" },
+        "kind_metrics": { "oneOf": [{ "$ref": "run.schema.json#/$defs/kindMetrics" }, { "type": "null" }], "description": "公開中の結果の分類の理由の数値の写し" },
+        "deleted_at": { "type": ["string", "null"], "format": "date-time", "description": "画面で消した日時。null でなければ消した（画面と学習から外すだけ。生データと結果は残す）" },
         "deleted_by": { "type": ["string", "null"], "description": "消した人（Cognito のユーザー名）" },
         "published_run": { "type": ["string", "null"], "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$", "description": "公開中の処理の結果" },
         "runs": { "type": "array", "items": { "type": "string", "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$" }, "description": "この走行を処理した run_id（新しい順）" }

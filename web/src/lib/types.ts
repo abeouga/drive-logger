@@ -210,8 +210,10 @@ export interface ModelRecord {
   run_id: string | null;
   libraries: Record<string, string>;
   config: Record<string, unknown>;
-  train: { rides: { ride_id: string; kind: "idle" | "ride"; n_windows: number }[]; n_windows: number };
-  excluded: { ride_id: string; reason: "desk" | "ride_nogps" | "deleted" | "failed" | "unclassified" }[];
+  /** 分類は設定の classify.train_kinds から決まる（スキーマでは値を縛らない） */
+  train: { rides: { ride_id: string; kind: RideKind; n_windows: number }[]; n_windows: number };
+  /** 理由は deleted・failed・unclassified か、学習に使わない分類 */
+  excluded: { ride_id: string; reason: "deleted" | "failed" | "unclassified" | RideKind }[];
   summary: { baseline_bins: number; baseline_n_train: number; n_anomaly_z: number; n_anomaly_if: number; n_anomaly_sif?: number };
   /** Isolation Forest の特徴量としきい値。速度を足す前の版には無い */
   forest?: { features: string[]; quantile: number; threshold: number; n_train: number };

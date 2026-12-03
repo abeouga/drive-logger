@@ -5,8 +5,8 @@ import { loadModel, loadModelNotes, loadModels, switchModel, useLoad, type Model
 import { useAuth } from "../lib/auth/AuthGate";
 import ActionButton from "./ActionButton";
 
-const KIND = { idle: "停車", ride: "実走" } as const;
-const REASON = { desk: "机上の試験", ride_nogps: "GPS が足りない", deleted: "画面で消した", failed: "処理に失敗した", unclassified: "分類できなかった" } as const;
+const KIND: Record<string, string> = { desk: "机上", idle: "停車", ride: "実走", ride_nogps: "実走（GPS なし）" };
+const REASON: Record<string, string> = { desk: "机上の試験", ride_nogps: "GPS が足りない", deleted: "画面で消した", failed: "処理に失敗した", unclassified: "分類できなかった" };
 const fmt = (iso: string | null) => (iso ? new Date(iso).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "—");
 
 function Record({ record }: { record: ModelRecord }) {
@@ -24,7 +24,7 @@ function Record({ record }: { record: ModelRecord }) {
           <div className="text-xs font-semibold text-ink">学習に使った走行</div>
           <ul className="mt-1 text-xs">
             {record.train.rides.map((r) => (
-              <li key={r.ride_id} className="tabular">{r.ride_id}（{KIND[r.kind]}、{r.n_windows} 個）</li>
+              <li key={r.ride_id} className="tabular">{r.ride_id}（{KIND[r.kind] ?? r.kind}、{r.n_windows} 個）</li>
             ))}
           </ul>
         </div>
@@ -32,7 +32,7 @@ function Record({ record }: { record: ModelRecord }) {
           <div className="text-xs font-semibold text-ink">使わなかった走行</div>
           <ul className="mt-1 text-xs">
             {record.excluded.map((r) => (
-              <li key={r.ride_id} className="tabular">{r.ride_id}（{REASON[r.reason]}）</li>
+              <li key={r.ride_id} className="tabular">{r.ride_id}（{REASON[r.reason] ?? KIND[r.reason] ?? r.reason}）</li>
             ))}
           </ul>
         </div>
