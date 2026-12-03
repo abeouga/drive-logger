@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -18,7 +19,7 @@ import yaml
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 
-from ct125 import classify, devices, export, flow, io, processing, records
+from ct125 import classify, devices, export, flow, io, lists, processing, records
 from ct125.cloud import commands
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -223,6 +224,49 @@ def test_examples_come_from_the_exporter(name):
         path.write_bytes(_pretty(built).encode("utf-8"))
     assert json.loads(path.read_text(encoding="utf-8")) == json.loads(json.dumps(built, allow_nan=False)), (
         f"{path} が書き出しと違います。書き出しを変えたなら CT125_WRITE_CONTRACT_EXAMPLES=1 で作り直してください"
+    )
+
+
+
+# ------------------------------------------------------------------ 一覧の配列のファイル（#151）
+LIST_EXAMPLES = {"ride_list.json": "records/ride_list.schema.json", "run_list.json": "records/run_list.schema.json", "model_list.json": "records/model_list.schema.json"}
+LEGACY_MODEL_VERSION = "20261106"   # model.json の無い古い形の版
+
+
+def build_list_examples() -> dict[str, dict]:
+    """台帳・run.json・model.json・rides.json の見本から、一覧の配列のファイルを lists.py で組み立てる。"""
+    ledger = load("examples/records/ledger.json")
+    run = load("examples/records/run.json")
+    model = load("examples/records/model.json")
+    summary = load("examples/app/rides.json")["rides"][0]
+    now = datetime.fromisoformat(ledger["updated_at"].replace("Z", "+00:00"))
+    return {
+        "ride_list.json": lists.ride_list(ledger, None, lambda run_id, ride_id: {**summary, "id": ride_id}, now),
+        "run_list.json": lists.run_list(None, [run["run_id"]], lambda run_id: run, now),
+        "model_list.json": lists.model_list(None, [model["version"], LEGACY_MODEL_VERSION], lambda version: model if version == model["version"] else None, now),
+    }
+
+
+def test_list_files_are_where_the_records_say():
+    for key, schema in ((lists.RIDE_LIST, "ride_list"), (lists.RUN_LIST, "run_list"), (lists.MODEL_LIST, "model_list")):
+        definition = load(f"records/{schema}.schema.json")
+        assert f"work バケットの {key}）" in definition["title"]   # データ API の work_repository も同じ題名と突き合わせる
+        assert definition["properties"]["schema"]["const"] == getattr(lists, f"{schema.upper()}_SCHEMA")
+
+
+@pytest.mark.parametrize("name", LIST_EXAMPLES)
+def test_list_files_match_records_schema(name):
+    validator(LIST_EXAMPLES[name]).validate(build_list_examples()[name])
+
+
+@pytest.mark.parametrize("name", LIST_EXAMPLES)
+def test_list_examples_come_from_lists(name):
+    built = build_list_examples()[name]
+    path = CONTRACTS / "examples" / "records" / name
+    if os.environ.get("CT125_WRITE_CONTRACT_EXAMPLES") == "1":
+        path.write_bytes(_pretty(built).encode("utf-8"))
+    assert json.loads(path.read_text(encoding="utf-8")) == built, (
+        f"{path} が lists.py の組み立てと違います。組み立てを変えたなら CT125_WRITE_CONTRACT_EXAMPLES=1 で作り直してください"
     )
 
 

@@ -1,7 +1,9 @@
-"""作業用のバケットを読む（走行の台帳・処理の記録・モデル）。書けるのは台帳だけ。
+"""作業用のバケットを読む（走行の台帳・処理の記録・モデル）。書けるのは台帳と、走行の一覧の配列のファイルだけ。
 
 置き場所は docs/data_flow_design.md 4.：
   ledger/rides.json                          走行の台帳（条件付きで書く）
+  ledger/ride_list.json                      走行の一覧の配列のファイル（台帳を書いたら書き直す。#151）
+  runs/run_list.json・models/model_list.json 処理の記録・モデルの一覧の配列のファイル（処理の Lambda が書く。#151）
   runs/<run_id>/run.json                     処理の記録
   runs/<run_id>/rides/<ride_id>/summary.json 一覧用の要約
   models/<版>/model.json・notes.md            モデルの記録
@@ -14,6 +16,9 @@ from typing import Protocol
 from botocore.exceptions import ClientError
 
 LEDGER_KEY = "ledger/rides.json"
+RIDE_LIST_KEY = "ledger/ride_list.json"   # 一覧の配列のファイル（pipeline の lists.py と同じ置き場所）
+RUN_LIST_KEY = "runs/run_list.json"
+MODEL_LIST_KEY = "models/model_list.json"
 NOT_FOUND_CODES = {"NoSuchKey", "404", "NotFound"}
 CONFLICT_CODES = {"PreconditionFailed", "ConditionalRequestConflict"}
 
@@ -25,6 +30,10 @@ class LedgerWriteConflict(Exception):
 class WorkRepository(Protocol):
     def read_ledger(self) -> tuple[dict | None, str | None]: ...
     def write_ledger(self, ledger: dict, etag: str | None) -> None: ...
+    def read_ride_list(self) -> dict | None: ...
+    def write_ride_list(self, document: dict) -> None: ...
+    def read_run_list(self) -> dict | None: ...
+    def read_model_list(self) -> dict | None: ...
     def read_run(self, run_id: str) -> dict | None: ...
     def read_summary(self, run_id: str, ride_id: str) -> dict | None: ...
     def current_model(self) -> str | None: ...
@@ -65,6 +74,24 @@ class S3WorkRepository:
             if _code(error) in CONFLICT_CODES:
                 raise LedgerWriteConflict(LEDGER_KEY) from error
             raise
+
+    # ---------------------------------------------------------------- 一覧の配列のファイル（#151）
+    def read_ride_list(self) -> dict | None:
+        return self._json(RIDE_LIST_KEY)
+
+    def write_ride_list(self, document: dict) -> None:
+        self._s3.put_object(
+            Bucket=self._bucket,
+            Key=self._key(RIDE_LIST_KEY),
+            Body=json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+            ContentType="application/json; charset=utf-8",
+        )
+
+    def read_run_list(self) -> dict | None:
+        return self._json(RUN_LIST_KEY)
+
+    def read_model_list(self) -> dict | None:
+        return self._json(MODEL_LIST_KEY)
 
     # ---------------------------------------------------------------- 処理の記録
     def read_run(self, run_id: str) -> dict | None:

@@ -8,6 +8,7 @@ process        ：走行を処理する（生データ → 作業用に結果と
 retrain        ：全走行で学習し直す（新しいモデルの版を作業用に置く。今使うモデルは変えない）
 publish        ：処理の結果を公開するよう、処理の Lambda に頼む
 rides          ：走行の台帳を表で見る
+lists          ：データ API が読む一覧の配列のファイル（走行・処理の記録・モデル）を、台帳と記録から作業用に作り直す（#151）
 evaluate       ：判定の確かめ。学習に使う走行を 1 本ずつ抜いて学習し、抜いた走行に点数を付ける（読むだけ。どこにも書かない）
 ecu-report     ：ECU のある走行で、振動と ECU の値を突き合わせる（#130。Markdown に書くだけ）
 upload-sd      ：PC から SD の走行を送る（ESP32 と同じデバイス API を通す。同じ走行は 2 回受け付けない）
@@ -36,6 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     pb = sub.add_parser("publish", help="処理の結果を公開するよう、処理の Lambda に頼む")
     pb.add_argument("--run", default=None, help="公開する処理の ID（省くと台帳のとおりに作り直すだけ）")
     sub.add_parser("rides", help="走行の台帳を表で見る")
+    sub.add_parser("lists", help="データ API が読む一覧の配列のファイルを、台帳と記録から作業用に作り直す")
     ev = sub.add_parser("evaluate", help="判定の確かめ（1 走行ずつ抜いて学習し、抜いた走行に点数を付ける。どこにも書かない）")
     ev.add_argument("--leave-one-ride-out", action="store_true", required=True, help="1 走行ずつ抜く（今はこの確かめ方だけ）")
     ev.add_argument("--top", type=int, default=20, help="スコアの上位を何件出すか（既定 20）")
@@ -72,6 +74,9 @@ def main(argv: list[str] | None = None) -> int:
         return _invoke_publish(acfg, args.run)
     if args.cmd == "rides":
         return _print_ledger(cfg, acfg)
+    if args.cmd == "lists":
+        print(json.dumps(local_pipeline(cfg, acfg).rebuild_lists(), ensure_ascii=False, indent=1))
+        return 0
     if args.cmd == "evaluate":
         return _evaluate(cfg, acfg, args)
     if args.cmd == "ecu-report":

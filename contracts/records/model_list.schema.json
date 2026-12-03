@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/abeouga/drive-logger/blob/main/contracts/records/model_list.schema.json",
+  "version": 1,
+  "title": "モデルの一覧の配列のファイル（work バケットの models/model_list.json）。pipeline がモデルの新しい版を置いたときに書き直す（#151）",
+  "type": "object",
+  "required": ["schema", "updated_at", "models"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "model_list/1" },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "models": {
+      "type": "array",
+      "description": "モデルの全部の版を新しい順に。1 件は GET /api/models の 1 件と同じ形",
+      "items": { "$ref": "../api/models.schema.json#/properties/models/items" }
+    }
+  }
+}

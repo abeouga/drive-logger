@@ -1,0 +1,24 @@
+{
+  "schema": "model_list/1",
+  "updated_at": "2026-11-09T03:15:20Z",
+  "models": [
+    {
+      "version": "20261109-031500",
+      "created_at": "2026-11-09T03:15:00Z",
+      "where": "lambda",
+      "commit": "b35342d",
+      "n_rides": 2,
+      "n_windows": 715,
+      "has_record": true
+    },
+    {
+      "version": "20261106",
+      "created_at": null,
+      "where": null,
+      "commit": null,
+      "n_rides": null,
+      "n_windows": null,
+      "has_record": false
+    }
+  ]
+}

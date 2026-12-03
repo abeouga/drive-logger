@@ -54,13 +54,16 @@ raw バケット
 
 work バケット
   runs/<run_id>/run.json                          処理の記録（6.）
+  runs/run_list.json                              処理の記録の一覧の配列のファイル（7.）
   runs/<run_id>/rides/<ride_id>/windows.parquet   1 秒窓の特徴量
   runs/<run_id>/rides/<ride_id>/scored.parquet    点数付きの窓
   runs/<run_id>/rides/<ride_id>/summary.json      一覧用の要約（rides.json の 1 件）
   runs/<run_id>/rides/<ride_id>/app/              画面用のファイル（ride_・spec_・wave_）
   models/<version>/baseline.json・isolation_forest.skops・model.json・notes.md
   models/current.json                             今使うモデルの版
+  models/model_list.json                          モデルの一覧の配列のファイル（7.）
   ledger/rides.json                               走行の台帳（7.）
+  ledger/ride_list.json                           走行の一覧の配列のファイル（7.）
 
 public バケット
   datasets/shared/rides.json                      画面の走行一覧（台帳から作る）
@@ -137,6 +140,25 @@ public バケット
 
 - 同時に書いても壊れないよう、S3 の条件付き書き込み（ETag が変わっていなければ書く。変わっていたら読み直してやり直す）で更新する。走行が数百件までなら 1 つの JSON で足りる
 
+**一覧の配列のファイル（#151、2026-12-03 に決定）**
+
+データ API の 3 つの一覧（走行・処理の記録・モデル）が、件数によらず数回の読み込みで返せるように、返す配列を先に作って work に置く。
+前は走行の一覧が走行 1 件ごとに要約（`summary.json`）を読み、処理の記録の一覧とモデルの一覧も 1 件ごとに `run.json`・`model.json` を読んでいた。
+
+| ファイル | 中身 | 書き直す処理 |
+|---|---|---|
+| `ledger/ride_list.json` | `GET /api/rides` の配列（消した走行・机上の走行も入れる） | 台帳を書いた処理（処理の `_update_ledger`、データ API の `_change`）が、台帳を書けた直後に |
+| `runs/run_list.json` | `run.json` から、処理の記録の一覧に要る項目だけ | 処理が `run.json` を書いた直後に |
+| `models/model_list.json` | `GET /api/models` の配列 | 処理がモデルの新しい版を置いた直後に |
+
+- 形は `contracts/records/*_list.schema.json`。組み立ては処理の `lists.py` とデータ API の `domain/lists.py`（同じ決まりで、テストが見本と突き合わせる）
+- 要約・`run.json`・`model.json` は処理の ID・版ごとに別のファイルで、書いた後は変わらない。書き直すときは前のファイルの行をそのまま使い、公開中の結果が変わった走行・増えた処理・増えた版だけを読む
+- 読み込みの回数：走行の一覧は台帳と走行の一覧の配列のファイルの 2 回、処理の記録の一覧は台帳と処理の記録の一覧の配列のファイルの 2 回、モデルの一覧は版の一覧・今使う版・モデルの一覧の配列のファイルの 3 回
+- どれも台帳と記録から作り直せる写しなので、書き直しが遅れても答えがずれないようにする。データ API は台帳の項目（名前・消したか・分類・公開中の結果）を読んだ台帳から取り、ファイルからは変わらない中身だけを使う。ファイルに無い行（書き直しの前に読んだ、ほかの処理と同時に書いて上書きされた、など）だけを、要約・記録から 1 件ずつ読み足す
+- 書き直しに失敗しても、台帳と記録はもう書いてあるので、処理や操作は失敗にせずログに残す
+- 初めて置くとき・ずれたときは、ローカルの処理で作り直す（`python -m ct125 lists`）
+- 採用しなかった案：要約を並列で読む（S3 を読む回数が件数のぶんのまま減らない）
+
 ## 8. 公開の仕組み
 
 - 台帳を読み、名前の無い走行があれば先に名前を付け（7.）、**画面に出す走行**（消していない・机上でない）について、`published_run` の画面用ファイルを work から public にコピーし、`rides.json` を作り直す（走行ごとに台帳の `name` を足す）。出さなくなった走行のファイルは public から消す。走行のファイルは public の一覧から名前で探す（生波形は約 1 分ごとに分かれていて数が決まっていないため。古い形の `wave_<id>.json` も消す）
@@ -179,7 +201,7 @@ public バケット
 |---|---|---|---|---|
 | デバイス API | 書く（署名付き URL）・受け付けの記録を読む | — | — | 機器のトークンのハッシュ（SSM）を読む |
 | 処理の Lambda | 読む | 読む・書く | 書く | — |
-| データ API | 完全に削除のときだけ、走行のフォルダー（`<ride_id>/` 以下）の一覧を取って消す。読めない | 台帳を読む・書く。`run.json` と `models/` を読む。完全に削除のときだけ `runs/<run_id>/rides/<ride_id>/` 以下を消す | 読む | 処理の Lambda を呼ぶ（publish だけ） |
+| データ API | 完全に削除のときだけ、走行のフォルダー（`<ride_id>/` 以下）の一覧を取って消す。読めない | 台帳と走行の一覧の配列のファイル（`ledger/ride_list.json`）を読む・書く。`runs/` と `models/` を読む。完全に削除のときだけ `runs/<run_id>/rides/<ride_id>/` 以下を消す | 読む | 処理の Lambda を呼ぶ（publish だけ） |
 | ローカルの処理（PC） | 読む | 読む・書く | **書けない** | — |
 | デプロイ（PC の管理者） | すべて | すべて | すべて | Terraform を流す |
 

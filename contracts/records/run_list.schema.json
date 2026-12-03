@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/abeouga/drive-logger/blob/main/contracts/records/run_list.schema.json",
+  "version": 1,
+  "title": "処理の記録の一覧の配列のファイル（work バケットの runs/run_list.json）。pipeline が run.json を書いたときに書き直す（#151）",
+  "type": "object",
+  "required": ["schema", "updated_at", "runs"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "run_list/1" },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "runs": {
+      "type": "array",
+      "description": "終わった処理を処理の ID の順に。1 件は run.json から、処理の記録の一覧（GET /api/rides/{ride_id}/runs）に要る項目だけを抜いたもの",
+      "items": {
+        "type": "object",
+        "required": ["run_id", "action", "started_at", "finished_at", "where", "commit", "model_version", "status", "error", "rides"],
+        "additionalProperties": false,
+        "properties": {
+          "run_id": { "$ref": "run.schema.json#/properties/run_id" },
+          "action": { "$ref": "run.schema.json#/properties/action" },
+          "started_at": { "$ref": "run.schema.json#/properties/started_at" },
+          "finished_at": { "$ref": "run.schema.json#/properties/finished_at" },
+          "where": { "$ref": "run.schema.json#/properties/where" },
+          "commit": { "$ref": "run.schema.json#/properties/commit" },
+          "model_version": { "$ref": "run.schema.json#/properties/model_version" },
+          "status": { "$ref": "run.schema.json#/properties/status" },
+          "error": { "$ref": "run.schema.json#/properties/error" },
+          "rides": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["ride_id", "status", "error"],
+              "additionalProperties": false,
+              "properties": {
+                "ride_id": { "$ref": "run.schema.json#/$defs/rideResult/properties/ride_id" },
+                "status": { "$ref": "run.schema.json#/$defs/rideResult/properties/status" },
+                "error": { "$ref": "run.schema.json#/$defs/rideResult/properties/error" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

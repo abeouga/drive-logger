@@ -154,3 +154,19 @@ def test_work_repository_writes_the_ledger_conditionally():
         except LedgerWriteConflict:
             pass
         assert repository.read_ledger() == (None, None)
+
+
+# ------------------------------------------------------------------ 一覧の配列のファイル（#151）
+def test_list_files_are_where_the_records_say():
+    import boto3
+    from botocore.stub import ANY, Stubber
+
+    from ct125_api.repositories import work_repository
+    from ct125_api.repositories.work_repository import S3WorkRepository
+
+    for key, schema in ((work_repository.RIDE_LIST_KEY, "ride_list"), (work_repository.RUN_LIST_KEY, "run_list"), (work_repository.MODEL_LIST_KEY, "model_list")):
+        assert f"work バケットの {key}）" in load(f"records/{schema}.schema.json")["title"]   # pipeline の lists.py も同じ題名と突き合わせる
+    client = boto3.client("s3", region_name="ap-northeast-1", aws_access_key_id="x", aws_secret_access_key="x")
+    with Stubber(client) as stubber:
+        stubber.add_response("put_object", {}, {"Bucket": "w", "Key": "ledger/ride_list.json", "Body": ANY, "ContentType": ANY})   # 条件を付けずに書く
+        S3WorkRepository(client, "w").write_ride_list({"schema": "ride_list/1", "updated_at": "2026-11-09T05:00:00Z", "rides": []})

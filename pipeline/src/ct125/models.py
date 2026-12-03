@@ -96,3 +96,7 @@ class ModelStore:
 
     def versions(self) -> list[str]:
         return self._work.folders(PREFIX)
+
+    def record(self, version: str) -> dict | None:
+        """その版の model.json（古い形の版には無いので None）。"""
+        return self._work.read_json(f"{PREFIX}{version}/model.json")

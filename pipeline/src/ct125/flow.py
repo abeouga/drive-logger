@@ -22,7 +22,7 @@ import pandas as pd
 
 from . import classify as classifymod
 from . import evaluate as evaluatemod
-from . import export, io, processing, records
+from . import export, io, lists, processing, records
 from .records import RIDE_ID_PATTERN
 from .model import anomaly_rule, apply_models, fit_models, training_mask
 from .models import ModelStore
@@ -121,6 +121,7 @@ class Pipeline:
 
             record = self._model_record(version, run["run_id"], analyzed, train_ids, excluded, train_windows, baseline, forest, forest_info)
             self._models.save(version, baseline, forest, record, records.model_notes(record))
+            self._refresh_list(lists.MODEL_LIST, self._model_list)
             self._log(f"モデル {version}：学習した走行 {len(train_ids)}、窓 {record['train']['n_windows']}、使わなかった走行 {len(excluded)}")
         except Exception as error:
             self._fail(run, error)
@@ -335,6 +336,7 @@ class Pipeline:
 
     def _save_run(self, run: dict) -> None:
         self._places.work.write_json(f"runs/{run['run_id']}/run.json", run)
+        self._refresh_list(lists.RUN_LIST, lambda previous: self._run_list(previous, saved=run))
 
     def _read_ledger(self) -> dict:
         return self._places.work.read_json(LEDGER) or records.empty_ledger(self._clock())
@@ -342,7 +344,7 @@ class Pipeline:
     def _update_ledger(self, change: Callable[[dict], dict]) -> dict:
         """台帳を条件付きで書き換える（ほかの処理が先に書いていたら、読み直してやり直す）。処理が台帳を書くのはここだけ。
 
-        書く前に台帳の制約を確かめる（records.checked_ledger）。
+        書く前に台帳の制約を確かめる（records.checked_ledger）。書けたら、走行の一覧の配列のファイルも書き直す（#151）。
         """
         work = self._places.work
         for _ in range(MAX_ATTEMPTS):
@@ -350,10 +352,48 @@ class Pipeline:
             updated = records.checked_ledger(change(ledger or records.empty_ledger(self._clock())))
             try:
                 work.write_json_if(LEDGER, updated, etag)
-                return updated
             except WriteConflictError:
                 continue
+            self._refresh_list(lists.RIDE_LIST, lambda previous: self._ride_list(updated, previous))
+            return updated
         raise RuntimeError(f"台帳を {MAX_ATTEMPTS} 回続けて書けませんでした")
+
+    # ================================================================ 一覧の配列のファイル（#151。lists.py）
+    def rebuild_lists(self) -> dict[str, int]:
+        """3 つの一覧の配列のファイルを、台帳と記録から作り直す（初めて置くとき・ずれたとき）。返すのはファイルごとの件数。"""
+        documents = {
+            lists.RIDE_LIST: (self._ride_list(self._read_ledger(), None), "rides"),
+            lists.RUN_LIST: (self._run_list(None), "runs"),
+            lists.MODEL_LIST: (self._model_list(None), "models"),
+        }
+        counts = {}
+        for name, (document, items) in documents.items():
+            self._places.work.write_json(name, document)
+            counts[name] = len(document[items])
+        self._log("一覧の配列のファイルを作り直しました：" + "、".join(f"{name} {n} 件" for name, n in counts.items()))
+        return counts
+
+    def _refresh_list(self, name: str, build: Callable[[dict | None], dict]) -> None:
+        """一覧の配列のファイルを、前のファイルを元に書き直す。
+
+        台帳と記録はもう書いてあるので、ここで失敗しても処理は止めずにログに残す（データ API は、無い・古い行を台帳と記録から読み足す）。
+        """
+        work = self._places.work
+        try:
+            work.write_json(name, build(work.read_json(name)))
+        except Exception as error:  # noqa: BLE001 - 一覧の配列のファイルは写しなので、書けなくても台帳と記録は正しい
+            self._log(f"{name} を書き直せませんでした（{type(error).__name__}: {error}）。データ API は台帳と記録から読み足します")
+
+    def _ride_list(self, ledger: dict, previous: dict | None) -> dict:
+        work = self._places.work
+        return lists.ride_list(ledger, previous, lambda run_id, ride_id: work.read_json(f"runs/{run_id}/rides/{ride_id}/summary.json"), self._clock())
+
+    def _run_list(self, previous: dict | None, saved: dict | None = None) -> dict:
+        work = self._places.work
+        return lists.run_list(previous, work.folders("runs/"), lambda run_id: work.read_json(f"runs/{run_id}/run.json"), self._clock(), saved)
+
+    def _model_list(self, previous: dict | None) -> dict:
+        return lists.model_list(previous, self._models.versions(), self._models.record, self._clock())
 
 
 def _parquet(frame: pd.DataFrame) -> bytes:
