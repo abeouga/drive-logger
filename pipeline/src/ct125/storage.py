@@ -40,10 +40,15 @@ def content_type_of(key: str) -> str:
     return CONTENT_TYPES.get(suffix) or mimetypes.guess_type(key)[0] or "application/octet-stream"
 
 
+DELETE_BATCH = 1000  # S3 の DeleteObjects で 1 回に消せる数
+
+
 class Store(Protocol):
     def get(self, key: str) -> tuple[bytes, str] | None: ...  # (中身, ETag)。無ければ None
     def put(self, key: str, data: bytes, content_type: str, if_match: str | None = None, if_none_match: bool = False) -> None: ...
+    def copy_from(self, source: "Store", source_key: str, key: str) -> None: ...  # 同じ種類の Store から、中身を通さずにコピー
     def delete(self, key: str) -> None: ...
+    def delete_many(self, keys: list[str]) -> None: ...
     def keys(self, prefix: str) -> list[str]: ...
     def folders(self, prefix: str) -> list[str]: ...
 
@@ -76,8 +81,24 @@ class S3Store:
                 raise WriteConflictError(key) from error
             raise
 
+    def copy_from(self, source: Store, source_key: str, key: str) -> None:
+        """S3 の中でコピーする（CopyObject。中身は Lambda を通らない。Content-Type はコピー元のまま）。"""
+        if not isinstance(source, S3Store):
+            raise TypeError(f"S3 へは S3 からしかコピーできません：{type(source).__name__}")
+        self._s3.copy_object(Bucket=self.bucket, Key=key, CopySource={"Bucket": source.bucket, "Key": source_key})
+
     def delete(self, key: str) -> None:
         self._s3.delete_object(Bucket=self.bucket, Key=key)
+
+    def delete_many(self, keys: list[str]) -> None:
+        """まとめて消す（DeleteObjects。1,000 件ずつ）。1 件でも消せなければ例外にする。"""
+        for start in range(0, len(keys), DELETE_BATCH):
+            batch = keys[start:start + DELETE_BATCH]
+            response = self._s3.delete_objects(Bucket=self.bucket, Delete={"Objects": [{"Key": key} for key in batch], "Quiet": True})
+            errors = response.get("Errors", [])
+            if errors:
+                first = errors[0]
+                raise RuntimeError(f"{len(errors)} 件を消せませんでした（例：{first.get('Key')} {first.get('Code')} {first.get('Message')}）")
 
     def keys(self, prefix: str) -> list[str]:
         paginator = self._s3.get_paginator("list_objects_v2")
@@ -117,9 +138,21 @@ class MemoryStore:
         self.objects[key] = bytes(data)
         self.content_types[key] = content_type
 
+    def copy_from(self, source: Store, source_key: str, key: str) -> None:
+        if not isinstance(source, MemoryStore):
+            raise TypeError(f"記憶の上へは記憶の上からしかコピーできません：{type(source).__name__}")
+        if source_key not in source.objects:
+            raise KeyError(source_key)
+        self.objects[key] = source.objects[source_key]
+        self.content_types[key] = source.content_types.get(source_key) or content_type_of(source_key)
+
     def delete(self, key: str) -> None:
         self.objects.pop(key, None)
         self.content_types.pop(key, None)
+
+    def delete_many(self, keys: list[str]) -> None:
+        for key in keys:
+            self.delete(key)
 
     def keys(self, prefix: str) -> list[str]:
         return sorted(key for key in self.objects if key.startswith(prefix))
@@ -148,8 +181,16 @@ class Area:
     def put(self, relative: str, data: bytes, content_type: str | None = None) -> None:
         self.store.put(self.key(relative), data, content_type or content_type_of(relative))
 
+    def copy_from(self, source: "Area", source_relative: str, relative: str) -> None:
+        """source の場所のファイルを、ここへコピーする（S3 どうしなら中身は S3 の中で動く）。"""
+        self.store.copy_from(source.store, source.key(source_relative), self.key(relative))
+
     def delete(self, relative: str) -> None:
         self.store.delete(self.key(relative))
+
+    def delete_many(self, relatives: list[str]) -> None:
+        if relatives:
+            self.store.delete_many([self.key(relative) for relative in relatives])
 
     def exists(self, relative: str) -> bool:
         return self.store.get(self.key(relative)) is not None

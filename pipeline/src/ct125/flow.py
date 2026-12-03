@@ -29,7 +29,7 @@ from .models import ModelStore
 from .storage import Area, WriteConflictError
 
 LEDGER = "ledger/rides.json"
-PUBLISHED = "ledger/published.json"  # 公開用に今どの結果を出しているか（公開の仕組みだけが書く）
+PUBLISHED = "ledger/published.json"  # 公開用に今どの結果を出しているかと、その要約（公開の仕組みだけが書く）
 UPLOAD_COMPLETE = "upload_complete.json"
 MAX_ATTEMPTS = 5
 
@@ -216,39 +216,51 @@ class Pipeline:
         raise RuntimeError(f"台帳が {MAX_ATTEMPTS} 回続けて書き換わったので、公開を終えられませんでした")
 
     def _publish_view(self, ledger: dict) -> dict:
+        """台帳が指す結果で公開用を作り直す。前回の公開（published.json）から変わった走行の分だけを読み書きする。
+
+        - 変わらない走行の要約は、前回 published.json に残したものを使う（処理の結果は書き換えないので、同じ run_id なら同じ）
+        - 入れ替える走行の画面用ファイルは、work から public へ S3 の中でコピーする（中身は Lambda を通らない）
+        - 出さなくなったファイルは、最後にまとめて消す
+        """
         public, work = self._places.public, self._places.work
-        published = (work.read_json(PUBLISHED) or {}).get("rides", {})
+        before = work.read_json(PUBLISHED) or {}
+        published = before.get("rides", {})
+        known = before.get("summaries", {})
         visible = {
             ride_id: entry["published_run"]
             for ride_id, entry in sorted(ledger["rides"].items())
             if entry["published_run"] and classifymod.shown_on_screen(entry["kind"], entry["deleted"], self._cfg)
         }
-        summaries, copied = [], []
-        existing = public.keys()  # 公開の場所にある今のファイル（生波形は分の数だけあるので、名前を一覧から探す）
-        for ride_id, run_id in visible.items():
-            base = f"runs/{run_id}/rides/{ride_id}/"
-            summary = work.read_json(base + "summary.json")
-            if summary is None:
-                raise FileNotFoundError(f"{work.key(base)}summary.json がありません")
-            summaries.append(summary)
-            if published.get(ride_id) != run_id:
-                names = []
-                for key in work.keys(base + "app/"):
-                    name = key.rsplit("/", 1)[-1]
-                    public.put(name, work.get(key))
-                    names.append(name)
-                for name in export.ride_output_files(ride_id, existing):
-                    if name not in names:
-                        public.delete(name)
-                copied.append(ride_id)
+        copied = [ride_id for ride_id, run_id in visible.items() if published.get(ride_id) != run_id]
         removed = [ride_id for ride_id in published if ride_id not in visible]
-        for ride_id in removed:
-            for name in export.ride_output_files(ride_id, existing):
-                public.delete(name)
-        public.write_json("rides.json", export.rides_document(summaries, {ride_id: ledger["rides"][ride_id].get("name") or ride_id for ride_id in visible}))
-        work.write_json(PUBLISHED, {"published_at": records.iso(self._clock()), "rides": visible})
+        summaries = {
+            ride_id: (known.get(ride_id) if published.get(ride_id) == run_id else None) or self._published_summary(ride_id, run_id)
+            for ride_id, run_id in visible.items()
+        }
+        if copied or removed:
+            existing = public.keys()  # 公開の場所にある今のファイル（生波形は分の数だけあるので、名前を一覧から探す）
+            stale = []
+            for ride_id in copied:
+                names = set()
+                for key in work.keys(f"runs/{visible[ride_id]}/rides/{ride_id}/app/"):
+                    name = key.rsplit("/", 1)[-1]
+                    public.copy_from(work, key, name)
+                    names.add(name)
+                stale += [name for name in export.ride_output_files(ride_id, existing) if name not in names]
+            for ride_id in removed:
+                stale += export.ride_output_files(ride_id, existing)
+            public.delete_many(stale)
+        public.write_json("rides.json", export.rides_document(list(summaries.values()), {ride_id: ledger["rides"][ride_id].get("name") or ride_id for ride_id in visible}))
+        work.write_json(PUBLISHED, {"published_at": records.iso(self._clock()), "rides": visible, "summaries": summaries})
         self._log(f"公開：{len(visible)} 走行（入れ替え {len(copied)}、外した {len(removed)}）")
         return {"n_rides": len(visible), "copied": copied, "removed": removed}
+
+    def _published_summary(self, ride_id: str, run_id: str) -> dict:
+        base = f"runs/{run_id}/rides/{ride_id}/"
+        summary = self._places.work.read_json(base + "summary.json")
+        if summary is None:
+            raise FileNotFoundError(f"{self._places.work.key(base)}summary.json がありません")
+        return summary
 
     # ================================================================ 共通
     def _start(self, action: str) -> dict:
